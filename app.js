@@ -444,10 +444,12 @@ function renderAkun() {
     </div>` : ""}
     <div class="card">
       <h2 style="margin-top:0">Jejak perubahan</h2>
+      <p class="muted">Catatan otomatis setiap data ditambah, diubah, atau dihapus di ruang kerja ini.</p>
       ${state.audit.length ? `<table><thead><tr><th>Waktu</th><th>Aksi</th><th>Data</th><th class="hide-sm">Keterangan</th></tr></thead>
       <tbody>${state.audit.slice(0, 30).map((a) => `<tr>
         <td>${esc(new Date(a.created_at).toLocaleString("id-ID"))}</td>
-        <td>${esc(a.action)}</td><td>${esc(a.entity)}</td>
+        <td>${esc({ insert: "Ditambah", update: "Diubah", delete: "Dihapus", create: "Dibuat", approve: "Disetujui", reopen: "Dibuka kembali" }[a.action] || a.action)}</td>
+        <td>${esc({ periods: "Periode LPJ", budget_items: "Pos RAB", transactions: "Pengeluaran", workspaces: "Ruang kerja", workspace_members: "Anggota tim", invites: "Undangan", profiles: "Profil" }[a.entity] || a.entity)}</td>
         <td class="hide-sm muted">${esc(a.detail?.label || "")}</td></tr>`).join("")}</tbody></table>`
       : '<p class="muted">Belum ada perubahan tercatat.</p>'}
     </div>
