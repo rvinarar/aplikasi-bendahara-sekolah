@@ -3,7 +3,9 @@
 Aplikasi web gratis untuk bendahara sekolah: **LPJ dan RAB bulanan** tanpa drama spreadsheet.
 
 - Catat pengeluaran, **pilih masuk pos RAB mana**, langsung tercatat ke LPJ.
-- **Upload foto struk/resi dan foto barang** di tiap pengeluaran; fotonya jadi
+- **Upload foto struk/resi dan foto barang** di tiap pengeluaran, bisa
+  diambil langsung dengan **kamera HP** (tombol 📷 Ambil foto) atau dipilih
+  dari galeri; fotonya jadi
   thumbnail di daftar pengeluaran dan lampiran bernomor saat LPJ dicetak.
 - Realisasi tiap pos, total penggunaan, dan **saldo akhir terhitung otomatis**.
 - Peringatan bila pos melebihi RAB atau bukti/struk pengeluaran belum ada.

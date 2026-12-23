@@ -577,6 +577,43 @@ function openDialog(html) {
   return d;
 }
 
+
+/* Pilihan foto: kamera belakang HP langsung atau galeri.
+   Input kamera memakai capture="environment"; di desktop biasanya
+   membuka pemilih file biasa. */
+function photoPickerHtml(field) {
+  return `<div class="photo-actions">
+      <label class="photo-btn photo-btn-camera">📷 Ambil foto
+        <input class="photo-input" name="${field}_camera" type="file"
+          accept="image/*" capture="environment"></label>
+      <label class="photo-btn">Pilih dari galeri
+        <input class="photo-input" name="${field}" type="file" accept="image/*"></label>
+    </div>
+    <p class="muted small photo-chosen" id="chosen-${field}"></p>`;
+}
+function bindPhotoPicker(root, field) {
+  const inputs = [root.querySelector(`[name="${field}_camera"]`),
+                  root.querySelector(`[name="${field}"]`)];
+  const preview = root.querySelector(`#preview-${field}`);
+  const chosen = root.querySelector(`#chosen-${field}`);
+  for (const input of inputs) {
+    if (!input) continue;
+    input.onchange = () => {
+      const file = input.files && input.files[0];
+      for (const other of inputs) if (other && other !== input) other.value = "";
+      if (chosen) chosen.textContent = file ? `Foto terpilih: ${file.name || "hasil kamera"}` : "";
+      if (!preview) return;
+      if (!file) { preview.hidden = true; return; }
+      preview.src = URL.createObjectURL(file);
+      preview.hidden = false;
+    };
+  }
+}
+function pickedPhoto(formData, field) {
+  return [formData.get(`${field}_camera`), formData.get(field)]
+    .find((file) => file && file.size > 0) || null;
+}
+
 function txnDialog(txn) {
   const p = curPeriod(); const items = periodBudget(); const t = totals();
   if (!canEdit() || !p || p.status !== "draft") return;
@@ -621,13 +658,13 @@ function txnDialog(txn) {
       ${txn?.receipt_path && state.photoUrls[txn.receipt_path]
         ? `<img class="photo-preview" src="${state.photoUrls[txn.receipt_path]}" alt="Struk saat ini">
            <label class="small"><input type="checkbox" name="del_receipt" style="width:auto"> Hapus foto struk ini</label>` : ""}
-      <input name="receipt" type="file" accept="image/*">
+      ${photoPickerHtml("receipt")}
       <img class="photo-preview" id="preview-receipt" alt="Pratinjau foto struk" hidden>
       <label>Foto barang (boleh kosong)</label>
       ${txn?.item_photo_path && state.photoUrls[txn.item_photo_path]
         ? `<img class="photo-preview" src="${state.photoUrls[txn.item_photo_path]}" alt="Foto barang saat ini">
            <label class="small"><input type="checkbox" name="del_item" style="width:auto"> Hapus foto barang ini</label>` : ""}
-      <input name="item" type="file" accept="image/*">
+      ${photoPickerHtml("item")}
       <img class="photo-preview" id="preview-item" alt="Pratinjau foto barang" hidden>
       <p class="muted small">Foto otomatis diperkecil sebelum diupload agar hemat kuota,
       dan hanya bisa dilihat anggota ruang kerja sekolah ini. Mengunggah foto struk
@@ -653,16 +690,8 @@ function txnDialog(txn) {
   d.querySelector("[name=amount]").oninput = warn;
   d.querySelector("#txn-pos").onchange = warn;
   warn();
-  for (const field of ["receipt", "item"]) {
-    const input = d.querySelector(`[name=${field}]`);
-    const preview = d.querySelector(`#preview-${field}`);
-    input.onchange = () => {
-      const file = input.files && input.files[0];
-      if (!file) { preview.hidden = true; return; }
-      preview.src = URL.createObjectURL(file);
-      preview.hidden = false;
-    };
-  }
+  bindPhotoPicker(d, "receipt");
+  bindPhotoPicker(d, "item");
   d.querySelector("#txn-form").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = new FormData(ev.target);
@@ -695,7 +724,7 @@ function txnDialog(txn) {
       for (const [field, kind, delName] of [
           ["receipt", "struk", "del_receipt"], ["item", "barang", "del_item"]]) {
         const col = field === "receipt" ? "receipt_path" : "item_photo_path";
-        const file = f.get(field);
+        const file = pickedPhoto(f, field);
         if (file && file.size > 0) {
           patch[col] = await uploadPhoto(row.id, kind, file);
           if (row[col]) removePaths.push(row[col]);

@@ -83,3 +83,14 @@ figure.lampiran{margin:0}
   .page-break{break-before:page}
   .lampiran-grid{grid-template-columns:1fr 1fr}
 }
+
+/* --- Pilihan kamera / galeri untuk foto struk & barang --- */
+.photo-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}
+.photo-btn{flex:1 1 150px;display:flex;align-items:center;justify-content:center;
+  min-height:50px;margin:0;padding:12px 14px;border:1px solid var(--line);
+  border-radius:999px;background:var(--panel2);color:var(--accent);
+  font-weight:700;text-align:center;cursor:pointer}
+.photo-btn-camera{background:var(--accent);border-color:var(--accent);color:#fff}
+.photo-btn:active{transform:scale(.98)}
+.photo-input{display:none}
+.photo-chosen{margin:6px 0 0;min-height:1em}
