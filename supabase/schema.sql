@@ -8,6 +8,8 @@
 -- membaca data ruang kerja tempat ia menjadi anggota, dan
 -- hanya peran "bendahara" yang bisa mengubah data keuangan.
 -- Peran "kepala_sekolah" hanya bisa melihat dan menyetujui LPJ.
+-- Foto struk/barang tiap pengeluaran disimpan di bucket privat
+-- "bendahara-lampiran" dengan path diawali id ruang kerja.
 -- ============================================================
 
 create extension if not exists pgcrypto;
@@ -70,6 +72,8 @@ create table if not exists public.transactions (
   funding_source text not null default 'rab' check (funding_source in ('rab','efisiensi','luar_rab')),
   executor text not null default '',
   proof_status text not null default 'belum' check (proof_status in ('ada','belum')),
+  receipt_path text,
+  item_photo_path text,
   note text not null default '',
   created_by uuid not null references auth.users(id),
   created_at timestamptz not null default now()
@@ -133,6 +137,40 @@ $$;
 create or replace function public.period_is_draft(pid uuid)
 returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.periods where id = pid and status = 'draft');
+$$;
+
+-- Ambil id ruang kerja dari path foto "workspace_id/transaksi_id/berkas.jpg"
+-- dengan aman (null bila formatnya tidak dikenal).
+create or replace function public.bendahara_path_workspace(p text)
+returns uuid language plpgsql stable security definer set search_path = public as $$
+begin
+  return split_part(p, '/', 1)::uuid;
+exception when others then
+  return null;
+end;
+$$;
+
+-- Foto boleh ditulis/dihapus hanya oleh bendahara ruang kerja
+-- pemiliknya, untuk pengeluaran yang benar-benar ada di ruang
+-- kerja itu, dan selama periode LPJ-nya belum disetujui.
+create or replace function public.bendahara_photo_writable(p text)
+returns boolean language plpgsql stable security definer set search_path = public as $$
+declare
+  ws uuid;
+  txn uuid;
+begin
+  ws := split_part(p, '/', 1)::uuid;
+  txn := split_part(p, '/', 2)::uuid;
+  return public.can_edit(ws)
+     and exists (select 1
+                 from public.transactions t
+                 join public.periods pe on pe.id = t.period_id
+                 where t.id = txn
+                   and t.workspace_id = ws
+                   and pe.status = 'draft');
+exception when others then
+  return false;
+end;
 $$;
 
 -- ---------- Aktifkan RLS ----------
@@ -376,6 +414,31 @@ begin
 end;
 $$;
 
+-- ---------- Bucket foto privat ----------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('bendahara-lampiran', 'bendahara-lampiran', false, 5242880,
+        array['image/jpeg','image/png','image/webp'])
+on conflict (id) do nothing;
+
+drop policy if exists bendahara_lampiran_select on storage.objects;
+create policy bendahara_lampiran_select on storage.objects for select to authenticated
+  using (bucket_id = 'bendahara-lampiran'
+         and public.is_member(public.bendahara_path_workspace(name)));
+drop policy if exists bendahara_lampiran_insert on storage.objects;
+create policy bendahara_lampiran_insert on storage.objects for insert to authenticated
+  with check (bucket_id = 'bendahara-lampiran'
+              and public.bendahara_photo_writable(name));
+drop policy if exists bendahara_lampiran_update on storage.objects;
+create policy bendahara_lampiran_update on storage.objects for update to authenticated
+  using (bucket_id = 'bendahara-lampiran'
+         and public.bendahara_photo_writable(name))
+  with check (bucket_id = 'bendahara-lampiran'
+              and public.bendahara_photo_writable(name));
+drop policy if exists bendahara_lampiran_delete on storage.objects;
+create policy bendahara_lampiran_delete on storage.objects for delete to authenticated
+  using (bucket_id = 'bendahara-lampiran'
+         and public.bendahara_photo_writable(name));
+
 -- ---------- Izin eksekusi ----------
 -- Akses dasar tabel untuk pengguna yang sudah login.
 -- Row Level Security di atas tetap yang menentukan baris mana
@@ -389,6 +452,10 @@ grant select, insert, update, delete on public.transactions to authenticated;
 grant select, insert, update, delete on public.invites to authenticated;
 grant select, insert, update, delete on public.audit_log to authenticated;
 
+revoke all on function public.bendahara_path_workspace(text) from public, anon;
+revoke all on function public.bendahara_photo_writable(text) from public, anon;
+grant execute on function public.bendahara_path_workspace(text) to authenticated;
+grant execute on function public.bendahara_photo_writable(text) to authenticated;
 revoke all on function public.create_workspace(text,text,boolean) from public, anon;
 revoke all on function public.redeem_invite(text,text) from public, anon;
 revoke all on function public.approve_period(uuid) from public, anon;

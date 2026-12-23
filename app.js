@@ -1,6 +1,7 @@
 "use strict";
 /* Aplikasi Bendahara Sekolah — versi publik (GitHub Pages + Supabase).
-   Data tiap sekolah terisolasi lewat Row Level Security di Supabase. */
+   Data tiap sekolah terisolasi lewat Row Level Security di Supabase.
+   Foto struk/barang di bucket privat dengan signed URL. */
 
 const cfg = window.APP_CONFIG || {};
 const configured =
@@ -9,10 +10,11 @@ const configured =
 const sb = configured ? window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY) : null;
 
 const MONTHS = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
+const BUCKET = "bendahara-lampiran";
 const state = {
   user: null, profile: null, memberships: [], workspace: null, role: null,
   periods: [], periodId: null, budget: [], txns: [], members: [], invites: [], audit: [],
-  tab: "beranda", authMode: "masuk", busy: false,
+  tab: "beranda", authMode: "masuk", busy: false, photoUrls: {},
 };
 
 const $app = document.getElementById("app");
@@ -213,8 +215,55 @@ function totals() {
   const opening = Number(p?.opening_efficiency || 0);
   const saldo = budgetTotal + opening - totalUse;
   const over = items.filter((b) => (byItem[b.id] || 0) > Number(b.budget));
-  const noProof = txns.filter((t) => t.proof_status !== "ada");
+  const noProof = txns.filter((t) => t.proof_status !== "ada" && !t.receipt_path);
   return { budgetTotal, byItem, rabUse, effUse, luarUse, totalUse, opening, saldo, over, noProof };
+}
+
+/* ---------------- Foto: kompres + upload + signed URL ---------------- */
+async function compressImage(file) {
+  const bmp = await createImageBitmap(file);
+  const max = 1280;
+  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+}
+async function uploadPhoto(txnId, kind, file) {
+  const blob = await compressImage(file);
+  const path = `${state.workspace.id}/${txnId}/${kind}-${Date.now()}.jpg`;
+  const { error } = await sb.storage.from(BUCKET)
+    .upload(path, blob, { contentType: "image/jpeg", upsert: false });
+  if (error) throw error;
+  return path;
+}
+async function refreshPhotoUrls() {
+  const paths = [];
+  for (const t of state.txns) {
+    if (t.receipt_path) paths.push(t.receipt_path);
+    if (t.item_photo_path) paths.push(t.item_photo_path);
+  }
+  state.photoUrls = {};
+  if (!paths.length) return;
+  const { data, error } = await sb.storage.from(BUCKET)
+    .createSignedUrls(paths, 60 * 60);
+  if (error) { console.error(error); return; }
+  for (const row of data || []) if (row.signedUrl) state.photoUrls[row.path] = row.signedUrl;
+}
+function thumbs(t) {
+  const parts = [];
+  if (t.receipt_path && state.photoUrls[t.receipt_path])
+    parts.push(`<a href="${state.photoUrls[t.receipt_path]}" target="_blank" rel="noopener"
+      title="Foto struk/resi"><img class="thumb" src="${state.photoUrls[t.receipt_path]}" alt="Struk"></a>`);
+  if (t.item_photo_path && state.photoUrls[t.item_photo_path])
+    parts.push(`<a href="${state.photoUrls[t.item_photo_path]}" target="_blank" rel="noopener"
+      title="Foto barang"><img class="thumb" src="${state.photoUrls[t.item_photo_path]}" alt="Barang"></a>`);
+  if (!t.receipt_path)
+    parts.push(t.proof_status === "ada"
+      ? '<span class="badge ok">bukti ada</span>'
+      : '<span class="badge warn">belum ada struk</span>');
+  return `<div class="thumbs">${parts.join("")}</div>`;
 }
 
 /* ---------------- Tampilan utama ---------------- */
@@ -271,8 +320,8 @@ function renderBeranda() {
     </div>
     ${t.over.length ? `<div class="warnbox"><strong>Perhatian:</strong> ${t.over.length} pos melebihi RAB —
       ${t.over.map((b) => esc(b.name)).join(", ")}.</div>` : ""}
-    ${t.noProof.length ? `<div class="warnbox">${t.noProof.length} pengeluaran buktinya belum ada.
-      Lengkapi nota/kwitansinya ya.</div>` : ""}
+    ${t.noProof.length ? `<div class="warnbox">${t.noProof.length} pengeluaran belum ada bukti/struknya.
+      Lengkapi foto struk atau nota/kwitansinya ya.</div>` : ""}
     ${canEdit() && p && p.status === "draft"
       ? `<div class="row" style="margin:16px 0"><button class="btn narrow" id="quick-txn">+ Catat pengeluaran</button></div>` : ""}
     <div class="card">
@@ -283,7 +332,8 @@ function renderBeranda() {
       <h2 style="margin-top:0">Panduan singkat</h2>
       <ol class="steps">
         <li>Di <strong>LPJ &amp; RAB</strong>, isi nominal RAB tiap pos untuk periode ini.</li>
-        <li>Klik <strong>Catat pengeluaran</strong>, pilih masuk pos mana — realisasi dan saldo langsung berubah.</li>
+        <li>Klik <strong>Catat pengeluaran</strong>, pilih masuk pos mana — realisasi dan saldo langsung berubah.
+            Sekalian upload <strong>foto struk</strong> dan <strong>foto barangnya</strong> agar jadi lampiran LPJ.</li>
         <li>Undang kepala sekolah dari <strong>Akun &amp; Tim</strong> agar bisa melihat dan menyetujui LPJ.</li>
         <li>Bulan berikutnya, buat periode baru dan isi efisiensi masuk dari saldo bulan sebelumnya.</li>
       </ol>
@@ -298,14 +348,13 @@ function txnTable(txns, withActions) {
   const srcLabel = { rab: "RAB", efisiensi: "Efisiensi", luar_rab: "Luar RAB" };
   return `<div style="overflow-x:auto"><table>
     <thead><tr><th>Tanggal</th><th>Pengeluaran</th><th class="hide-sm">Pos</th><th>Sumber</th>
-    <th class="hide-sm">Bukti</th><th class="num">Nominal</th>${withActions ? "<th></th>" : ""}</tr></thead>
+    <th>Bukti</th><th class="num">Nominal</th>${withActions ? "<th></th>" : ""}</tr></thead>
     <tbody>${txns.map((t) => `<tr>
       <td>${esc(t.txn_date)}</td>
       <td>${esc(t.description)}${t.executor ? `<div class="muted small">${esc(t.executor)}</div>` : ""}</td>
       <td class="hide-sm">${esc(itemName(t.budget_item_id))}</td>
       <td><span class="badge soft">${srcLabel[t.funding_source]}</span></td>
-      <td class="hide-sm">${t.proof_status === "ada"
-        ? '<span class="badge ok">ada</span>' : '<span class="badge warn">belum</span>'}</td>
+      <td>${thumbs(t)}</td>
       <td class="num">${rp(t.amount)}</td>
       ${withActions && canEdit() && curPeriod()?.status === "draft" ? `<td style="white-space:nowrap">
         <button class="btn-ghost" data-edit-txn="${t.id}">Ubah</button>
@@ -316,6 +365,20 @@ function txnTable(txns, withActions) {
 function renderLpj() {
   const t = totals(); const p = curPeriod(); const items = periodBudget();
   const draft = p && p.status === "draft";
+  const withPhotos = periodTxns().filter((x) => x.receipt_path || x.item_photo_path);
+  let lampNo = 0;
+  const lampiran = withPhotos.map((x) => {
+    const figs = [];
+    if (x.item_photo_path && state.photoUrls[x.item_photo_path])
+      figs.push(`<figure class="lampiran"><img src="${state.photoUrls[x.item_photo_path]}" alt="Foto barang">
+        <figcaption><strong>Lampiran ${++lampNo} — Foto barang.</strong>
+        ${esc(x.description)} · ${esc(x.txn_date)} · ${rp(x.amount)}</figcaption></figure>`);
+    if (x.receipt_path && state.photoUrls[x.receipt_path])
+      figs.push(`<figure class="lampiran"><img src="${state.photoUrls[x.receipt_path]}" alt="Foto struk">
+        <figcaption><strong>Lampiran ${++lampNo} — Struk/resi.</strong>
+        ${esc(x.description)} · ${esc(x.txn_date)} · ${rp(x.amount)}</figcaption></figure>`);
+    return figs.join("");
+  }).join("");
   document.getElementById("tab-body").innerHTML = `
     <h1>LPJ &amp; RAB — ${periodLabel(p)}</h1>
     ${canEdit() && draft ? `<div class="row" style="margin:10px 0">
@@ -359,7 +422,13 @@ function renderLpj() {
     <div class="card">
       <h2 style="margin-top:0">Rincian pengeluaran</h2>
       ${txnTable(periodTxns(), true)}
-    </div>`;
+    </div>
+    ${lampiran ? `<div class="page-break"></div>
+    <div class="card">
+      <h2 style="margin-top:0">Lampiran Foto Barang dan Struk</h2>
+      <p class="muted">LPJ ${periodLabel(p)} — ${esc(state.workspace.school_name)}</p>
+      <div class="lampiran-grid">${lampiran}</div>
+    </div>` : ""}`;
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
   on("add-txn", () => txnDialog());
   on("add-item", () => itemDialog());
@@ -374,7 +443,10 @@ function renderLpj() {
   document.querySelectorAll("[data-edit-txn]").forEach((b) => b.onclick = () =>
     txnDialog(state.txns.find((x) => x.id === b.dataset.editTxn)));
   document.querySelectorAll("[data-del-txn]").forEach((b) => b.onclick = async () => {
-    if (!confirm("Hapus pengeluaran ini?")) return;
+    const txn = state.txns.find((x) => x.id === b.dataset.delTxn);
+    if (!confirm(`Hapus pengeluaran "${txn?.description || ""}" beserta foto lampirannya?`)) return;
+    const paths = [txn?.receipt_path, txn?.item_photo_path].filter(Boolean);
+    if (paths.length) await sb.storage.from(BUCKET).remove(paths);
     const { error } = await sb.from("transactions").delete().eq("id", b.dataset.delTxn);
     if (error) return fail(error);
     toast("Pengeluaran dihapus."); await loadWorkspace(state.workspace.id); render();
@@ -392,10 +464,11 @@ function renderLpj() {
 function exportCsv() {
   const p = curPeriod();
   const itemName = (id) => state.budget.find((b) => b.id === id)?.name || "Di luar RAB";
-  const rows = [["Tanggal","Pengeluaran","Pos RAB","Sumber dana","Pelaksana","Bukti","Nominal","Catatan"]];
+  const rows = [["Tanggal","Pengeluaran","Pos RAB","Sumber dana","Pelaksana","Bukti","Nominal","Catatan","Ada foto struk","Ada foto barang"]];
   for (const t of periodTxns())
     rows.push([t.txn_date, t.description, itemName(t.budget_item_id), t.funding_source,
-               t.executor, t.proof_status, t.amount, t.note]);
+               t.executor, t.proof_status, t.amount, t.note,
+               t.receipt_path ? "ya" : "tidak", t.item_photo_path ? "ya" : "tidak"]);
   const csv = rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" }));
@@ -506,6 +579,7 @@ function openDialog(html) {
 
 function txnDialog(txn) {
   const p = curPeriod(); const items = periodBudget(); const t = totals();
+  if (!canEdit() || !p || p.status !== "draft") return;
   const d = openDialog(`
     <h2 style="margin-top:0">${txn ? "Ubah" : "Catat"} pengeluaran</h2>
     <form id="txn-form">
@@ -543,10 +617,25 @@ function txnDialog(txn) {
       <input name="executor" value="${esc(txn?.executor || "")}" placeholder="Nama pelaksana (boleh kosong)">
       <label>Catatan</label>
       <input name="note" value="${esc(txn?.note || "")}" placeholder="Boleh kosong">
+      <label>Foto struk/resi (boleh kosong)</label>
+      ${txn?.receipt_path && state.photoUrls[txn.receipt_path]
+        ? `<img class="photo-preview" src="${state.photoUrls[txn.receipt_path]}" alt="Struk saat ini">
+           <label class="small"><input type="checkbox" name="del_receipt" style="width:auto"> Hapus foto struk ini</label>` : ""}
+      <input name="receipt" type="file" accept="image/*">
+      <img class="photo-preview" id="preview-receipt" alt="Pratinjau foto struk" hidden>
+      <label>Foto barang (boleh kosong)</label>
+      ${txn?.item_photo_path && state.photoUrls[txn.item_photo_path]
+        ? `<img class="photo-preview" src="${state.photoUrls[txn.item_photo_path]}" alt="Foto barang saat ini">
+           <label class="small"><input type="checkbox" name="del_item" style="width:auto"> Hapus foto barang ini</label>` : ""}
+      <input name="item" type="file" accept="image/*">
+      <img class="photo-preview" id="preview-item" alt="Pratinjau foto barang" hidden>
+      <p class="muted small">Foto otomatis diperkecil sebelum diupload agar hemat kuota,
+      dan hanya bisa dilihat anggota ruang kerja sekolah ini. Mengunggah foto struk
+      otomatis menandai bukti sudah ada.</p>
       <div id="txn-warn"></div>
       <div class="row" style="margin-top:18px">
         <button type="button" class="btn-soft narrow" data-cancel>Batal</button>
-        <button class="btn narrow">${txn ? "Simpan perubahan" : "Catat ke LPJ"}</button>
+        <button class="btn narrow" id="txn-save">${txn ? "Simpan perubahan" : "Catat ke LPJ"}</button>
       </div>
     </form>`);
   const warn = () => {
@@ -564,9 +653,21 @@ function txnDialog(txn) {
   d.querySelector("[name=amount]").oninput = warn;
   d.querySelector("#txn-pos").onchange = warn;
   warn();
+  for (const field of ["receipt", "item"]) {
+    const input = d.querySelector(`[name=${field}]`);
+    const preview = d.querySelector(`#preview-${field}`);
+    input.onchange = () => {
+      const file = input.files && input.files[0];
+      if (!file) { preview.hidden = true; return; }
+      preview.src = URL.createObjectURL(file);
+      preview.hidden = false;
+    };
+  }
   d.querySelector("#txn-form").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = new FormData(ev.target);
+    const saveBtn = d.querySelector("#txn-save");
+    saveBtn.disabled = true; saveBtn.textContent = "Menyimpan…";
     const payload = {
       workspace_id: state.workspace.id, period_id: p.id,
       budget_item_id: f.get("budget_item_id") || null,
@@ -574,12 +675,47 @@ function txnDialog(txn) {
       amount: Number(f.get("amount")), funding_source: f.get("funding_source"),
       proof_status: f.get("proof_status"), executor: f.get("executor"), note: f.get("note"),
     };
-    const q = txn
-      ? sb.from("transactions").update(payload).eq("id", txn.id)
-      : sb.from("transactions").insert({ ...payload, created_by: state.user.id });
-    const { error } = await q;
-    if (error) return fail(error);
-    d.close(); toast("Pengeluaran tercatat ke LPJ.");
+    let row;
+    try {
+      const q = txn
+        ? sb.from("transactions").update(payload).eq("id", txn.id).select().single()
+        : sb.from("transactions").insert({ ...payload, created_by: state.user.id }).select().single();
+      const { data, error } = await q;
+      if (error) throw error;
+      row = data;
+    } catch (e) {
+      fail(e);
+      saveBtn.disabled = false;
+      saveBtn.textContent = txn ? "Simpan perubahan" : "Catat ke LPJ";
+      return;
+    }
+    try {
+      const patch = {};
+      const removePaths = [];
+      for (const [field, kind, delName] of [
+          ["receipt", "struk", "del_receipt"], ["item", "barang", "del_item"]]) {
+        const col = field === "receipt" ? "receipt_path" : "item_photo_path";
+        const file = f.get(field);
+        if (file && file.size > 0) {
+          patch[col] = await uploadPhoto(row.id, kind, file);
+          if (row[col]) removePaths.push(row[col]);
+          if (col === "receipt_path") patch.proof_status = "ada";
+        } else if (f.get(delName) && row[col]) {
+          patch[col] = null;
+          removePaths.push(row[col]);
+        }
+      }
+      if (Object.keys(patch).length) {
+        const { error } = await sb.from("transactions").update(patch).eq("id", row.id);
+        if (error) throw error;
+      }
+      if (removePaths.length) await sb.storage.from(BUCKET).remove(removePaths);
+      d.close(); toast("Pengeluaran tercatat ke LPJ.");
+    } catch (e) {
+      console.error(e);
+      d.close();
+      toast("Pengeluaran tercatat, tapi foto gagal diunggah. Pastikan supabase/tambah-foto-struk.sql sudah dijalankan, lalu ubah pengeluaran ini untuk mengunggah fotonya.");
+    }
     await loadWorkspace(state.workspace.id); render();
   };
 }
@@ -688,6 +824,7 @@ async function loadWorkspace(wsId, keepPeriod) {
     if (r.error) throw r.error;
   state.periods = periods.data; state.budget = budget.data; state.txns = txns.data;
   state.members = members.data; state.invites = invites.data; state.audit = audit.data;
+  await refreshPhotoUrls();
   if (!keepPeriod || !state.periods.some((p) => p.id === state.periodId))
     state.periodId = state.periods[0]?.id || null;
 }
