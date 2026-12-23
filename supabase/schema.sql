@@ -377,6 +377,18 @@ end;
 $$;
 
 -- ---------- Izin eksekusi ----------
+-- Akses dasar tabel untuk pengguna yang sudah login.
+-- Row Level Security di atas tetap yang menentukan baris mana
+-- yang boleh dilihat/diubah tiap pengguna.
+grant select, insert, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.workspaces to authenticated;
+grant select, insert, update, delete on public.workspace_members to authenticated;
+grant select, insert, update, delete on public.periods to authenticated;
+grant select, insert, update, delete on public.budget_items to authenticated;
+grant select, insert, update, delete on public.transactions to authenticated;
+grant select, insert, update, delete on public.invites to authenticated;
+grant select, insert, update, delete on public.audit_log to authenticated;
+
 revoke all on function public.create_workspace(text,text,boolean) from public, anon;
 revoke all on function public.redeem_invite(text,text) from public, anon;
 revoke all on function public.approve_period(uuid) from public, anon;
